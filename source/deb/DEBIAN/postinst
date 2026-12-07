@@ -1,6 +1,4 @@
 #!/bin/sh
-set -e
-DYLIB="/Library/MobileSubstrate/DynamicLibraries/ReynardAddonRedirect.dylib"
-ldid -S "$DYLIB"
-chown root:wheel "$DYLIB"
-chmod 0755 "$DYLIB"
+# dylib is ad-hoc signed at link time; never fail the install.
+chmod 0755 /Library/MobileSubstrate/DynamicLibraries/ReynardAddonRedirect.dylib 2>/dev/null || true
+exit 0

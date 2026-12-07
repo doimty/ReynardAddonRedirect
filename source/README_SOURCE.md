@@ -1,6 +1,6 @@
 # ReynardAddonRedirect（deb 版源码）
 
-对应设备包：`com.doimty.reynardaddonredirect 0.0.2`，Maintainer / Author：doimty。
+对应设备包：`com.doimty.reynardaddonredirect 0.0.7`（`python3 package.py` 产出 roothide/rootless/rootful 三个 deb），Maintainer / Author：doimty。
 
 ## 构建
 

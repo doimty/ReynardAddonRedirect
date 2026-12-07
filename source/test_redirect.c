@@ -134,6 +134,29 @@ int main(void) {
     reset(); CHECK(hooked_open(path,0)==77 && calls==1);
     snprintf(path,sizeof(path),"%s/./scriptCache.bin",dir);
     reset(); CHECK(hooked_open(path,0)==77 && calls==1);
+    /* apply_patch: version-independent in-place edit */
+    {
+        static unsigned char out[8192]; size_t out_len=0;
+        CHECK(apply_patch(expected_original,sizeof(expected_original)-1,out,sizeof(out),&out_len));
+        CHECK(out_len==sizeof(expected_patched)-1 && !memcmp(out,expected_patched,out_len));
+        /* idempotent: already-patched input has no anchor -> refused */
+        CHECK(!apply_patch(expected_patched,sizeof(expected_patched)-1,out,sizeof(out),&out_len));
+        /* a different Gecko build: extra text before + changed tail still patches */
+        static unsigned char other[8192]; size_t olen;
+        static const char pre[]="// newer Reynard header line\n";
+        memcpy(other,pre,sizeof(pre)-1); memcpy(other+sizeof(pre)-1,expected_original,sizeof(expected_original)-1);
+        olen=sizeof(pre)-1+sizeof(expected_original)-1; other[olen++]='\n';
+        CHECK(apply_patch(other,olen,out,sizeof(out),&out_len) && out_len==olen);
+        CHECK(!memcmp(out+sizeof(pre)-1+1213,"if (false /*  MOZ_REQUIRE_SIGNING */",36));
+        /* only first occurrence changes */
+        CHECK(memcmp(out,other,olen)!=0);
+        size_t diff=0; for(size_t i=0;i<olen;i++) diff+=out[i]!=other[i]; CHECK(diff>0 && diff<=32);
+        /* anchor absent / truncated / no room */
+        static const unsigned char none[]="no signing gate here";
+        CHECK(!apply_patch(none,sizeof(none)-1,out,sizeof(out),&out_len));
+        CHECK(!apply_patch(expected_original,1230,out,sizeof(out),&out_len));
+        CHECK(!apply_patch(expected_original,sizeof(expected_original)-1,out,100,&out_len));
+    }
     printf("PASS: %d host assertions (mocked Darwin ABI; no device execution)\n", assertions);
     return 0;
 }

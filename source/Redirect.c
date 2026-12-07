@@ -23,6 +23,10 @@ extern int fcntl(int, int, ...);
 extern char *getcwd(char *, size_t);
 extern char *getenv(const char *);
 extern void syslog(int, const char *, ...);
+extern long write(int, const void *, size_t);
+extern int rename(const char *, const char *);
+extern void *dlopen(const char *, int);
+extern int open(const char *, int, ...);
 
 /* XNU values, NOT Linux values. mode_t is uint16_t, promoted to int. */
 enum { RA_WRONLY=1, RA_CREAT=0x200, RA_TRUNC=0x400, RA_ACCMODE=3,
@@ -214,6 +218,36 @@ static int configure_module_path(void) {
 }
 #endif
 
+/* Version-independent transform: neutralise the first
+   'if (AppConstants.MOZ_REQUIRE_SIGNING' test by replacing the 32-byte token
+   with an equal-length 'false' comment, so the else branch (which reads
+   xpinstall.signatures.required) runs. Works on any build that still carries
+   that line, instead of shipping one build's prebuilt module. Lengths are equal,
+   so byte offsets and the rest of the file are untouched. Safe no-op (returns 0)
+   when the anchor is absent, so an unknown module is left alone. */
+static int apply_patch(const unsigned char *in, size_t in_len,
+                       unsigned char *out, size_t out_cap, size_t *out_len) {
+    static const char anchor[] = "if (AppConstants.MOZ_REQUIRE_SIGNING";
+    static const char old_token[] = "AppConstants.MOZ_REQUIRE_SIGNING";
+    static const char new_token[] = "false /*  MOZ_REQUIRE_SIGNING */";
+    size_t anchor_len = sizeof(anchor) - 1;
+    size_t token_len = sizeof(old_token) - 1;
+    size_t prefix = anchor_len - token_len; /* the "if (" before the token */
+    size_t i, pos;
+    if (token_len != sizeof(new_token) - 1) return 0; /* equal-length invariant */
+    if (in_len < anchor_len) return 0;
+    for (i = 0; i + anchor_len <= in_len; i++)
+        if (!memcmp(in + i, anchor, anchor_len)) break;
+    if (i + anchor_len > in_len) return 0; /* anchor not found */
+    pos = i + prefix;                      /* start of the token to replace */
+    if (pos + token_len > in_len || memcmp(in + pos, old_token, token_len)) return 0;
+    if (in_len > out_cap) return 0;
+    memcpy(out, in, in_len);
+    memcpy(out + pos, new_token, token_len);
+    *out_len = in_len;
+    return memcmp(out + pos, in + pos, token_len) != 0; /* confirm it changed */
+}
+
 static int verify_file(const char *path, const unsigned char *expected) {
     unsigned char data[sizeof(expected_original)];
     size_t used = 0;
@@ -242,35 +276,142 @@ static int verify_file(const char *path, const unsigned char *expected) {
     return 1;
 }
 #ifndef RA_TEST
+/* --- Hook engine lookup ---------------------------------------------------
+   0.0.6 only did dlsym(RTLD_DEFAULT, "MSHookFunction"). That succeeds only if
+   some OTHER tweak already pulled Substrate/ElleKit into Reynard; with this
+   tweak alone (or on a different jailbreak) it logged "disabled" and did
+   nothing. Now we dlopen the engine ourselves. Paths are resolved relative to
+   this dylib (…/Library/MobileSubstrate/DynamicLibraries/), which maps to the
+   right root on rootful, rootless (/var/jb) and RootHide (jbroot), plus the
+   CydiaSubstrate.framework that TrollFools copies into the app bundle. */
+typedef void (*RAHook)(void *, void *, void **);
+static RAHook find_hook(const char *dylib_dir, size_t dir_len, const char *bundle_dir, size_t bundle_len) {
+    static const char *const relative[] = {
+        "../../../usr/lib/libsubstrate.dylib",
+        "../../../usr/lib/libellekit.dylib",
+        "../../../usr/lib/libsubstitute.dylib",
+        "../../Frameworks/CydiaSubstrate.framework/CydiaSubstrate",
+    };
+    static const char *const absolute[] = {
+        "/usr/lib/libsubstrate.dylib", "/var/jb/usr/lib/libsubstrate.dylib",
+        "/usr/lib/libellekit.dylib", "/var/jb/usr/lib/libellekit.dylib",
+        "/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate",
+        "/var/jb/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate",
+    };
+    char path[RA_PATHMAX];
+    void *handle, *symbol = dlsym((void *)-2, "MSHookFunction");
+    size_t i;
+    if (symbol) return (RAHook)symbol;
+    for (i = 0; i < sizeof(relative)/sizeof(*relative); i++) {
+        if (!dir_len) break;
+        if (snprintf(path, sizeof(path), "%.*s%s", (int)dir_len, dylib_dir, relative[i]) >= (int)sizeof(path)) continue;
+        if ((handle = dlopen(path, 1)) && (symbol = dlsym(handle, "MSHookFunction"))) return (RAHook)symbol;
+    }
+    if (bundle_len &&
+        snprintf(path, sizeof(path), "%.*sFrameworks/CydiaSubstrate.framework/CydiaSubstrate",
+                 (int)bundle_len, bundle_dir) < (int)sizeof(path) &&
+        (handle = dlopen(path, 1)) && (symbol = dlsym(handle, "MSHookFunction"))) return (RAHook)symbol;
+    for (i = 0; i < sizeof(absolute)/sizeof(*absolute); i++)
+        if ((handle = dlopen(absolute[i], 1)) && (symbol = dlsym(handle, "MSHookFunction"))) return (RAHook)symbol;
+    return 0;
+}
+
+/* --- Module source --------------------------------------------------------
+   0.0.6 always served the module bundled from Reynard 0.24.2 / Gecko 161 and
+   never checked the app's own copy. On any other Reynard build that swaps in
+   a foreign AddonSettings module. Now: if the app's module is byte-identical
+   to the known original, serve the packaged file (the path proven on device);
+   otherwise patch the app's own module (same 32-byte in-place edit) into
+   $TMPDIR once and serve that. Also used when the packaged file is missing
+   (TrollFools injects only the dylib). */
+static unsigned char module_buf[256 * 1024], patched_buf[256 * 1024];
+static long read_all(const char *path, unsigned char *out, size_t cap) {
+    size_t used = 0;
+    int fd = open(path, RA_CLOEXEC | RA_NONBLOCK);
+    if (fd < 0) return -1;
+    while (used < cap) {
+        long n = read(fd, out + used, cap - used);
+        if (n < 0 && RA_ERRNO == 4) continue;
+        if (n < 0) { close(fd); return -1; }
+        if (!n) break;
+        used += (size_t)n;
+    }
+    close(fd);
+    return used < cap ? (long)used : -1; /* -1: too large */
+}
+static int write_temp(const char *path, const unsigned char *data, size_t size) {
+    char staging[RA_PATHMAX];
+    size_t used = 0;
+    int fd;
+    long existing = read_all(path, module_buf, sizeof(module_buf));
+    if (existing == (long)size && !memcmp(module_buf, data, size)) return 1; /* already current */
+    if (snprintf(staging, sizeof(staging), "%s.new", path) >= (int)sizeof(staging)) return 0;
+    fd = open(staging, RA_WRONLY | RA_CREAT | RA_TRUNC | RA_CLOEXEC, 0600);
+    if (fd < 0) return 0;
+    while (used < size) {
+        long n = write(fd, data + used, size - used);
+        if (n < 0 && RA_ERRNO == 4) continue;
+        if (n <= 0) { close(fd); return 0; }
+        used += (size_t)n;
+    }
+    if (close(fd) < 0) return 0;
+    return rename(staging, path) == 0; /* atomic: Gecko never sees a half file */
+}
+
 __attribute__((constructor)) static void initialize(void) {
     RAImage image;
-    void (*hook)(void *, void *, void **);
+    RAHook hook;
     void *open_symbol, *openat_symbol;
-    size_t length;
-    int saved = RA_ERRNO;
+    char dylib_dir[RA_PATHMAX], bundle_dir[RA_PATHMAX];
+    size_t length = 0, bundle_len = 0, patched_len = 0;
+    long module_len;
+    int saved = RA_ERRNO, n;
     busy++;
-    open_symbol = dlsym((void *)-2, "open"); /* Darwin RTLD_DEFAULT */
-    openat_symbol = dlsym((void *)-2, "openat");
-    hook = (void (*)(void *, void *, void **))dlsym((void *)-2, "MSHookFunction");
-    if (!open_symbol || !openat_symbol || !hook) {
-        log_error("disabled: open/openat or loaded MSHookFunction unavailable", 0);
-        goto done;
-    }
+    dylib_dir[0] = bundle_dir[0] = 0;
     if (!configure_module_path()) {
         log_error("disabled: executable/bundle path unavailable", 0); goto done;
     }
-    if (!dladdr((const void *)&initialize, &image) || !image.name || image.name[0] != '/') {
-        log_error("disabled: dylib absolute location unavailable", 0); goto done;
+    bundle_len = strlen(module_path) - (sizeof("Frameworks/GeckoView.framework/Frameworks/modules/addons/AddonSettings.sys.mjs") - 1);
+    memcpy(bundle_dir, module_path, bundle_len); bundle_dir[bundle_len] = 0;
+    if (dladdr((const void *)&initialize, &image) && image.name && image.name[0] == '/') {
+        length = strlen(image.name);
+        while (length && image.name[length-1] != '/') length--;
+        if (length >= sizeof(dylib_dir)) length = 0;
+        memcpy(dylib_dir, image.name, length); dylib_dir[length] = 0;
     }
-    length = strlen(image.name);
-    while (length && image.name[length-1] != '/') length--;
-    if (!length || length + sizeof("ReynardAddonRedirect/AddonSettings.sys.mjs") > sizeof(replacement)) {
-        log_error("disabled: resource path too long", 0); goto done;
+    open_symbol = dlsym((void *)-2, "open"); /* Darwin RTLD_DEFAULT */
+    openat_symbol = dlsym((void *)-2, "openat");
+    hook = find_hook(dylib_dir, length, bundle_dir, bundle_len);
+    if (!open_symbol || !openat_symbol || !hook) {
+        log_error("disabled: open/openat or MSHookFunction (Substrate/ElleKit) unavailable", 0);
+        goto done;
     }
-    snprintf(replacement, sizeof(replacement), "%.*sReynardAddonRedirect/AddonSettings.sys.mjs",
-             (int)length, image.name);
-    if (!verify_file(replacement, expected_patched)) {
-        log_error("disabled: packaged module exact-byte preflight failed", RA_ERRNO); goto done;
+    module_len = read_all(module_path, module_buf, sizeof(module_buf));
+    if (module_len <= 0) {
+        log_error("disabled: app AddonSettings.sys.mjs unreadable", RA_ERRNO); goto done;
+    }
+    replacement[0] = 0;
+    /* 1. Known Reynard build + packaged file present: proven 0.0.6 path. */
+    if (length && (size_t)module_len == sizeof(expected_original) - 1 &&
+        !memcmp(module_buf, expected_original, (size_t)module_len) &&
+        length + sizeof("ReynardAddonRedirect/AddonSettings.sys.mjs") <= sizeof(replacement)) {
+        snprintf(replacement, sizeof(replacement), "%sReynardAddonRedirect/AddonSettings.sys.mjs", dylib_dir);
+        if (!verify_file(replacement, expected_patched)) replacement[0] = 0;
+    }
+    /* 2. Any other build (or no packaged file): patch the app's own module. */
+    if (!replacement[0]) {
+        const char *tmp = getenv("TMPDIR");
+        if (!apply_patch(module_buf, (size_t)module_len, patched_buf, sizeof(patched_buf), &patched_len)) {
+            log_error("disabled: MOZ_REQUIRE_SIGNING check not found in this Reynard's AddonSettings", 0);
+            goto done;
+        }
+        if (!tmp || !*tmp) tmp = "/tmp/";
+        n = snprintf(replacement, sizeof(replacement), "%s%sReynardAddonRedirect.AddonSettings.sys.mjs",
+                     tmp, tmp[strlen(tmp)-1] == '/' ? "" : "/");
+        if (n <= 0 || (size_t)n >= sizeof(replacement) || !write_temp(replacement, patched_buf, patched_len)) {
+            log_error("disabled: could not write patched module to TMPDIR", RA_ERRNO); goto done;
+        }
+        syslog(5, "[ReynardAddonRedirect] unknown Reynard build: patched app module at runtime");
     }
     if (!configure_cache(getenv("HOME"), getenv("REYNARD_ADDON_TEST_CACHE_DIR"))) {
 #ifdef RA_CACHE_WILDCARD
@@ -288,7 +429,7 @@ __attribute__((constructor)) static void initialize(void) {
         log_error("disabled: missing trampoline after hook request", 0); goto done;
     }
     __atomic_store_n(&enabled, 1, __ATOMIC_RELEASE);
-    syslog(5, "[ReynardAddonRedirect] dynamic bundle path resolved; module redirect ready");
+    syslog(5, "[ReynardAddonRedirect] module redirect ready");
 done:
     busy--;
     RA_ERRNO = saved;

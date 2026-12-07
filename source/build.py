@@ -49,7 +49,7 @@ run('clang', '--no-default-config', '-std=c11', '-Wall', '-Wextra', '-Werror',
     '-Ibuild', 'test_redirect.c', '-o', OUT / 'test_redirect')
 run(OUT / 'test_redirect')
 # Minimal link-time interface only; no SDK libraries are copied or fabricated.
-exports = ['__error', 'dlsym', 'dladdr', 'strlen', 'strcmp', 'strncmp', 'memcmp', 'memcpy', 'snprintf',
+exports = ['__error', 'dlsym', 'dlopen', 'rename', 'dladdr', 'strlen', 'strcmp', 'strncmp', 'memcmp', 'memcpy', 'snprintf',
            'open', 'read', 'write', 'close', 'fcntl', 'getcwd', 'getenv', 'syslog', '_tlv_bootstrap',
            '_NSGetExecutablePath']
 tbd = '''--- !tapi-tbd-v3
@@ -65,7 +65,7 @@ run('clang', '--no-default-config', '-target', 'arm64-apple-ios15.0',
     '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-fvisibility=hidden',
     '-fno-stack-protector', '-DRA_CACHE_WILDCARD=1', '-Ibuild', '-c', 'Redirect.c', '-o', OUT / 'Redirect.o')
 run('ld64.lld', '-dylib', '-arch', 'arm64', '-platform_version', 'ios', '15.0', '15.0',
-    '-no_adhoc_codesign', '-install_name', '@rpath/ReynardAddonRedirect.dylib', '-Lbuild', '-lSystem',
+    '-adhoc_codesign', '-install_name', '@rpath/ReynardAddonRedirect.dylib', '-Lbuild', '-lSystem',
     OUT / 'Redirect.o', '-o', OUT / 'ReynardAddonRedirect.dylib')
 stage = OUT / 'stage'
 (stage / 'ReynardAddonRedirect').mkdir(parents=True, exist_ok=True)
