@@ -1,0 +1,12 @@
+diff --git a/toolkit/mozapps/extensions/internal/AddonSettings.sys.mjs b/toolkit/mozapps/extensions/internal/AddonSettings.sys.mjs
+--- a/toolkit/mozapps/extensions/internal/AddonSettings.sys.mjs
++++ b/toolkit/mozapps/extensions/internal/AddonSettings.sys.mjs
+@@ -29,7 +29,7 @@ function makeConstant(name, value) {
+   });
+ }
+ 
+-if (AppConstants.MOZ_REQUIRE_SIGNING && !Cu.isInAutomation) {
++if (AppConstants.MOZ_REQUIRE_SIGNING && !Cu.isInAutomation && AppConstants.platform !== "ios") {
+   makeConstant("REQUIRE_SIGNING", true);
+   makeConstant("LANGPACKS_REQUIRE_SIGNING", true);
+ } else {

@@ -1,0 +1,8 @@
+GREETING {"from": "root", "applicationType": "browser", "testConnectionPrefix": "server0.conn2.", "traits": {"networkMonitor": true, "resources": {"extensions-backgroundscript-status": true}, "workerConsoleApiMessagesDispatchedToMainThread": true, "supportsEnableWindowGlobalThreadActors": true}}
+RECV {"preferenceActor": "server0.conn2.preferenceActor1", "addonsActor": "server0.conn2.addonsActor2", "deviceActor": "server0.conn2.deviceActor3", "heapSnapshotFileActor": "server0.conn2.heapSnapshotFileActor4", "perfActor": "server0.conn2.perfActor5", "parentAccessibilityActor": "server0.conn2.parentAccessibilityActor6", "screenshotActor": "server0.conn2.screenshotActor7", "from": "root"}
+ACTOR server0.conn2.preferenceActor1
+RECV {"value": true, "from": "server0.conn2.preferenceActor1"}
+BEFORE {"value": true, "from": "server0.conn2.preferenceActor1"}
+SET_RESULT {"from": "server0.conn2.preferenceActor1"}
+RECV {"value": false, "from": "server0.conn2.preferenceActor1"}
+AFTER {"value": false, "from": "server0.conn2.preferenceActor1"}

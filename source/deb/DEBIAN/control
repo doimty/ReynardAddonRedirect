@@ -1,0 +1,9 @@
+Package: com.doimty.reynardaddonredirect
+Name: ReynardAddonRedirect
+Version: 0.0.6
+Architecture: iphoneos-arm64e
+Depends: mobilesubstrate
+Maintainer: doimty
+Author: doimty
+Section: Tweaks
+Description: Experimental AddonSettings module redirect for Reynard
