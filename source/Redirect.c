@@ -16,6 +16,7 @@ extern int strcmp(const char *, const char *);
 extern int strncmp(const char *, const char *, size_t);
 extern int memcmp(const void *, const void *, size_t);
 extern void *memcpy(void *, const void *, size_t);
+extern void *memmove(void *, const void *, size_t);
 extern int snprintf(char *, size_t, const char *, ...);
 extern long read(int, void *, size_t);
 extern int close(int);
@@ -218,38 +219,44 @@ static int configure_module_path(void) {
 }
 #endif
 
-/* Version-independent transform: neutralise the first
-   'if (AppConstants.MOZ_REQUIRE_SIGNING' test by replacing the 32-byte token
-   with an equal-length 'false' comment, so the else branch (which reads
-   xpinstall.signatures.required) runs. Works on any build that still carries
-   that line, instead of shipping one build's prebuilt module. Lengths are equal,
-   so byte offsets and the rest of the file are untouched. Safe no-op (returns 0)
-   when the anchor is absent, so an unknown module is left alone. */
+/* Force unsigned extensions on, with no pref to flip: turn
+   makeConstant("REQUIRE_SIGNING", true) into (..., false), plus the langpack
+   twin. On official builds the MOZ_REQUIRE_SIGNING branch runs and pins the
+   constant to false; on unbranded builds the else branch already defaults the
+   pref to false. Either way xpinstall.signatures.required stops mattering, so
+   nobody has to set it over the 6000 debugging port any more. Output is one
+   or two bytes longer than the input. Returns 0 (leave the module alone) when
+   the REQUIRE_SIGNING constant is not present. */
+static int replace_once(unsigned char *buf, size_t *len, size_t cap,
+                        const char *find, const char *with) {
+    size_t find_len = strlen(find), with_len = strlen(with), i;
+    for (i = 0; i + find_len <= *len; i++) {
+        if (memcmp(buf + i, find, find_len)) continue;
+        if (*len - find_len + with_len > cap) return 0;
+        memmove(buf + i + with_len, buf + i + find_len, *len - i - find_len);
+        memcpy(buf + i, with, with_len);
+        *len += with_len - find_len;
+        return 1;
+    }
+    return 0;
+}
 static int apply_patch(const unsigned char *in, size_t in_len,
                        unsigned char *out, size_t out_cap, size_t *out_len) {
-    static const char anchor[] = "if (AppConstants.MOZ_REQUIRE_SIGNING";
-    static const char old_token[] = "AppConstants.MOZ_REQUIRE_SIGNING";
-    static const char new_token[] = "false /*  MOZ_REQUIRE_SIGNING */";
-    size_t anchor_len = sizeof(anchor) - 1;
-    size_t token_len = sizeof(old_token) - 1;
-    size_t prefix = anchor_len - token_len; /* the "if (" before the token */
-    size_t i, pos;
-    if (token_len != sizeof(new_token) - 1) return 0; /* equal-length invariant */
-    if (in_len < anchor_len) return 0;
-    for (i = 0; i + anchor_len <= in_len; i++)
-        if (!memcmp(in + i, anchor, anchor_len)) break;
-    if (i + anchor_len > in_len) return 0; /* anchor not found */
-    pos = i + prefix;                      /* start of the token to replace */
-    if (pos + token_len > in_len || memcmp(in + pos, old_token, token_len)) return 0;
     if (in_len > out_cap) return 0;
     memcpy(out, in, in_len);
-    memcpy(out + pos, new_token, token_len);
     *out_len = in_len;
-    return memcmp(out + pos, in + pos, token_len) != 0; /* confirm it changed */
+    if (!replace_once(out, out_len, out_cap,
+                      "makeConstant(\"REQUIRE_SIGNING\", true)",
+                      "makeConstant(\"REQUIRE_SIGNING\", false)")) return 0;
+    replace_once(out, out_len, out_cap,
+                 "makeConstant(\"LANGPACKS_REQUIRE_SIGNING\", true)",
+                 "makeConstant(\"LANGPACKS_REQUIRE_SIGNING\", false)");
+    return 1;
 }
 
-static int verify_file(const char *path, const unsigned char *expected) {
-    unsigned char data[sizeof(expected_original)];
+#define verify_file(path, expected) verify_bytes((path), (expected), sizeof(expected))
+static int verify_bytes(const char *path, const unsigned char *expected, size_t expected_size) {
+    unsigned char data[8192];
     size_t used = 0;
     int fd;
     extern int open(const char *, int, ...);
@@ -260,8 +267,9 @@ static int verify_file(const char *path, const unsigned char *expected) {
     fd = original_open(path, RA_CLOEXEC | RA_NOFOLLOW | RA_NONBLOCK);
 #endif
     if (fd < 0) return 0;
-    while (used < sizeof(data)) {
-        long n = read(fd, data + used, sizeof(data) - used);
+    if (expected_size > sizeof(data)) { close(fd); RA_ERRNO = 22; return 0; }
+    while (used < expected_size) {
+        long n = read(fd, data + used, expected_size - used);
         if (n < 0 && RA_ERRNO == 4) continue; /* Darwin EINTR */
         if (n < 0) { int error = RA_ERRNO; close(fd); RA_ERRNO = error; return 0; }
         if (!n) break;
@@ -269,7 +277,7 @@ static int verify_file(const char *path, const unsigned char *expected) {
     }
     close(fd);
     /* Arrays include a trailing NUL: one extra byte detects overlong files. */
-    if (used != sizeof(data)-1 || memcmp(data, expected, used)) {
+    if (used != expected_size-1 || memcmp(data, expected, used)) {
         RA_ERRNO = 22; /* EINVAL: wrong size or content. */
         return 0;
     }
@@ -402,7 +410,7 @@ __attribute__((constructor)) static void initialize(void) {
     if (!replacement[0]) {
         const char *tmp = getenv("TMPDIR");
         if (!apply_patch(module_buf, (size_t)module_len, patched_buf, sizeof(patched_buf), &patched_len)) {
-            log_error("disabled: MOZ_REQUIRE_SIGNING check not found in this Reynard's AddonSettings", 0);
+            log_error("disabled: REQUIRE_SIGNING constant not found in this Reynard's AddonSettings", 0);
             goto done;
         }
         if (!tmp || !*tmp) tmp = "/tmp/";

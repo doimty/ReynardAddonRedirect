@@ -22,7 +22,8 @@
 | 0.0.4 | 懒加载补丁仍触发启动 watchdog，已回退 |
 | 0.0.5 | 动态路径生效，但 `/private/var` vs `/var` 导致实际未命中，`REQUIRE_SIGNING=true` |
 | 0.0.6 | 本机成功；但别人装上常无效（见 0.0.7） |
-| **0.0.7** | 修复他人无效：自行加载 Substrate/ElleKit；非 0.24.2 版 Reynard 运行时就地补丁 App 自带模块；按越狱类型分三个 deb；构建时 ad-hoc 签名，postinst 不再依赖 ldid。未经真机验证 |
+| 0.0.7 | 修复他人无效：自行加载 Substrate/ElleKit；非 0.24.2 版 Reynard 运行时就地补丁 App 自带模块；按越狱类型分三个 deb；构建时 ad-hoc 签名，postinst 不再依赖 ldid。未经真机验证 |
+| **0.0.8** | 免去 6000 端口改 pref：直接把 `REQUIRE_SIGNING`/`LANGPACKS_REQUIRE_SIGNING` 常量钉为 false，装好冷启动即可。未经真机验证 |
 | TrollFools 单文件变体 | 用户反馈注入版不生效；源码和二进制在 `variants/trollfools/` 供排查 |
 
 ## 0.0.7 修了什么（为什么别人用不了）
@@ -32,7 +33,7 @@
 3. **只有一个 arm64e / rootful 路径的 deb。** 只适合 RootHide。0.0.7 出三个：`iphoneos-arm64e`（RootHide）、`iphoneos-arm64`（rootless，`/var/jb`）、`iphoneos-arm`（rootful）。
 4. **postinst 依赖 `ldid`，且 `set -e`。** 没装 ldid 的机器安装直接失败。现在链接时 ad-hoc 签名，postinst 不会失败。
 
-使用：选对应越狱的 deb → 6000 端口把 `xpinstall.signatures.required` 设为 false（`scripts/reynard_pref_apply.py`）→ 彻底杀掉并冷启动 Reynard。仍无效时看 syslog 里 `[ReynardAddonRedirect]` 开头的那一行。
+使用（0.0.8 起）：选对应越狱的 deb 安装 → 彻底杀掉并冷启动 Reynard 即可，**不再需要电脑或 6000 端口改 pref**（模块里 `makeConstant("REQUIRE_SIGNING", true)` 直接改成 false，`xpinstall.signatures.required` 不再起作用）。仍无效时看 syslog 里 `[ReynardAddonRedirect]` 开头的那一行。
 
 ## 目录
 
@@ -69,6 +70,8 @@ make prepare    # 只生成/校验 payload
 ```json
 {"MOZ_REQUIRE_SIGNING":true,"REQUIRE_SIGNING":false}
 ```
+
+（0.0.8 起第 2 步可省略。）
 
 若仍为 true，检查日志里是否有 `disabled:`、路径不匹配或 startup cache 仍被使用。
 

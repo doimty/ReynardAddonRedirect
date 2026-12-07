@@ -12,19 +12,18 @@ ROOT = Path(__file__).resolve().parent
 os.chdir(ROOT)
 OUT = ROOT / 'build'
 OUT.mkdir(exist_ok=True)
-OLD = b'AppConstants.MOZ_REQUIRE_SIGNING'
-NEW = b'false /*  MOZ_REQUIRE_SIGNING */'
 PATCHED = ROOT / 'ReynardAddonRedirect/AddonSettings.sys.mjs'
-p = PATCHED.read_bytes()
-# Reconstruct a reference, NOT a new device extraction. Pin both byte sequences.
-assert len(OLD) == len(NEW) == 32
-assert p.count(NEW) == 1
-original = p.replace(NEW, OLD, 1)
-assert len(p) == len(original) == 4206
-assert original.index(OLD) == p.index(NEW) == 1217
-assert original.replace(OLD, NEW, 1) == p
+# Device original (Reynard 0.24.2 / Gecko 161), kept as evidence.
+original = (ROOT.parent / 'evidence/AddonSettings.original.sys.mjs').read_bytes()
 assert hashlib.sha256(original).hexdigest() == '7c74f6c22811292080fd623a7acd8b2aba4b530368efbb27a453fa345ae8026e'
-assert hashlib.sha256(p).hexdigest() == 'a1c9966a8b820b44d859b2667d7767b8679e7b2d9d182acbccd2a6f56ee4ee3e'
+# Same transform as apply_patch() in Redirect.c: pin the constants to false so
+# xpinstall.signatures.required no longer has to be set by hand.
+R = (b'makeConstant("REQUIRE_SIGNING", true)', b'makeConstant("REQUIRE_SIGNING", false)')
+L = (b'makeConstant("LANGPACKS_REQUIRE_SIGNING", true)', b'makeConstant("LANGPACKS_REQUIRE_SIGNING", false)')
+assert original.count(R[0]) == 1 and original.count(L[0]) == 1
+p = original.replace(R[0], R[1], 1).replace(L[0], L[1], 1)
+assert len(p) == len(original) + 2
+PATCHED.write_bytes(p)
 assert plistlib.loads((ROOT / 'ReynardAddonRedirect.plist').read_bytes()) == {
     'Filter': {'Executables': ['Reynard']}}
 (OUT / 'AddonSettings.original.sys.mjs').write_bytes(original)
@@ -42,14 +41,14 @@ def run(*args):
 
 run('node', '--check', PATCHED)
 run('node', '--check', OUT / 'AddonSettings.original.sys.mjs')
-print('PASS: exact hashes, first-only 32-byte replacement at 1217, 4206 bytes, plist, Node syntax')
+print('PASS: original hash, REQUIRE_SIGNING pinned false (%d bytes), plist, Node syntax' % len(p))
 if '--prepare' in sys.argv:
     sys.exit(0)
 run('clang', '--no-default-config', '-std=c11', '-Wall', '-Wextra', '-Werror',
     '-Ibuild', 'test_redirect.c', '-o', OUT / 'test_redirect')
 run(OUT / 'test_redirect')
 # Minimal link-time interface only; no SDK libraries are copied or fabricated.
-exports = ['__error', 'dlsym', 'dlopen', 'rename', 'dladdr', 'strlen', 'strcmp', 'strncmp', 'memcmp', 'memcpy', 'snprintf',
+exports = ['__error', 'dlsym', 'dlopen', 'rename', 'dladdr', 'strlen', 'strcmp', 'strncmp', 'memcmp', 'memcpy', 'memmove', 'snprintf',
            'open', 'read', 'write', 'close', 'fcntl', 'getcwd', 'getenv', 'syslog', '_tlv_bootstrap',
            '_NSGetExecutablePath']
 tbd = '''--- !tapi-tbd-v3

@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 STAGE = ROOT / 'build' / 'stage'
 OUT = ROOT / 'build' / 'debs'
-VERSION = '0.0.7'
+VERSION = '0.0.8'
 LAYOUTS = [  # (arch, prefix, label)
     ('iphoneos-arm64e', '', 'roothide'),
     ('iphoneos-arm64', 'var/jb', 'rootless'),

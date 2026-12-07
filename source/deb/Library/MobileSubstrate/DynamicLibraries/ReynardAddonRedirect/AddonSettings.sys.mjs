@@ -29,9 +29,9 @@ function makeConstant(name, value) {
   });
 }
 
-if (false /*  MOZ_REQUIRE_SIGNING */ && !Cu.isInAutomation) {
-  makeConstant("REQUIRE_SIGNING", true);
-  makeConstant("LANGPACKS_REQUIRE_SIGNING", true);
+if (AppConstants.MOZ_REQUIRE_SIGNING && !Cu.isInAutomation) {
+  makeConstant("REQUIRE_SIGNING", false);
+  makeConstant("LANGPACKS_REQUIRE_SIGNING", false);
 } else {
   XPCOMUtils.defineLazyPreferenceGetter(
     AddonSettings,

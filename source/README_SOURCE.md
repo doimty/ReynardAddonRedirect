@@ -1,6 +1,6 @@
 # ReynardAddonRedirect（deb 版源码）
 
-对应设备包：`com.doimty.reynardaddonredirect 0.0.7`（`python3 package.py` 产出 roothide/rootless/rootful 三个 deb），Maintainer / Author：doimty。
+对应设备包：`com.doimty.reynardaddonredirect 0.0.8`（`python3 package.py` 产出 roothide/rootless/rootful 三个 deb），Maintainer / Author：doimty。
 
 ## 构建
 
@@ -26,8 +26,8 @@ make prepare    # 只校验 payload 与生成中间文件
 ## 关键实现
 
 - 原模块 SHA-256：`7c74f6c22811292080fd623a7acd8b2aba4b530368efbb27a453fa345ae8026e`
-- 修正模块 SHA-256：`a1c9966a8b820b44d859b2667d7767b8679e7b2d9d182acbccd2a6f56ee4ee3e`
-- 只替换第一处 32 字节 `AppConstants.MOZ_REQUIRE_SIGNING` 为等长 `false /*  MOZ_REQUIRE_SIGNING */`，让 `else` 分支读取 `xpinstall.signatures.required`。
+- 0.0.8 修正：把 `makeConstant("REQUIRE_SIGNING", true)` 与 `LANGPACKS_REQUIRE_SIGNING` 同款改为 false（4208 字节，由 build.py 从 evidence 原文件生成），不再依赖 `xpinstall.signatures.required`。
+- App 模块与已知原文件不同（其他 Reynard 版本）时，运行时对 App 自带模块做同样替换，写入 `$TMPDIR` 后重定向；找不到该常量则安全停用。
 - 不覆盖 App 原模块；打开目标模块时改用 `dylib目录/ReynardAddonRedirect/AddonSettings.sys.mjs`。
 - `scriptCache.bin` / `startupCache.8.little` 的只读打开返回 `ENOENT`，避免继续使用旧 startup cache。
 - 生产构建使用 `RA_CACHE_WILDCARD=1`：无法严格识别 profile startupCache 路径时，只按缓存文件名做只读匹配。
